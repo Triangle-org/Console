@@ -39,7 +39,10 @@
   },
   "scripts": {
     "lint": "find . -path './vendor' -prune -o -path './.git' -prune -o -name '*.php' -type f -print0 | xargs -0 -n1 php -l",
-    "test": "php tests/run.php",
+    "test": [
+      "php tests/run.php",
+      "php tests/runtime_download.php"
+    ],
     "check": [
       "@lint",
       "@test"

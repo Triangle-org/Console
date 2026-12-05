@@ -89,6 +89,8 @@ The component registers its commands along with Localzet Console's internal comm
 
 Run `php your-entrypoint.php list` to see the commands available in the current application. Build commands use settings from `config/console.php`; the binary PHP version is a major/minor value such as `8.4`. Binary packaging does not make PHP source impossible to extract or reverse engineer; protect secrets outside the package and review the license terms for distributed artifacts.
 
+`build:bin` fails closed unless the selected PHP micro runtime has a trusted SHA-256. Set `build.php_micro_sha256` to a map keyed by the exact artifact filename (`php-8.4-micro.zip` when `ext-zip` is loaded, or `php-8.4-micro` otherwise), or provide `TRIANGLE_CONSOLE_PHP_MICRO_SHA256` for the selected artifact. Obtain the expected digest from an independently trusted release manifest; do not calculate it from the same download response. Downloads require verified HTTPS for `static.zorin.space`, reject redirects, are capped at 256 MiB, and are installed only after the digest matches. ZIP archives must contain exactly the expected runtime file at their root.
+
 ## Compatibility and upgrade
 
 This release line targets PHP `^8.4.1`, Triangle Engine `^9.0`, Localzet Console `^2.2`, Symfony Console `^8.1`, and Symfony Process `^8.1`. Engine 9 plugin discovery and Localzet Console 2 command integration are exercised by the package test suite.
