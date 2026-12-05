@@ -128,6 +128,29 @@ final class RuntimeArtifactDownloader
         string $expectedSha256,
         int $maxBytes = self::MAX_DOWNLOAD_BYTES
     ): void {
+        self::installResponseWithClock(
+            $input,
+            $headers,
+            $destination,
+            $expectedSha256,
+            $maxBytes,
+            static fn(): int => hrtime(true)
+        );
+    }
+
+    /**
+     * @param resource $input
+     * @param list<string> $headers
+     * @param callable(): int $monotonicClock
+     */
+    private static function installResponseWithClock(
+        mixed $input,
+        array $headers,
+        string $destination,
+        string $expectedSha256,
+        int $maxBytes,
+        callable $monotonicClock
+    ): void {
         $expectedSha256 = self::normalizeDigest($expectedSha256);
         self::validateLimit($maxBytes);
         [$status, $contentLength] = self::parseHeaders($headers, $maxBytes);
@@ -163,15 +186,15 @@ final class RuntimeArtifactDownloader
         try {
             $hash = hash_init('sha256');
             $received = 0;
-            $deadline = hrtime(true) + self::TOTAL_TIMEOUT_SECONDS * 1_000_000_000;
+            $deadline = $monotonicClock() + self::TOTAL_TIMEOUT_SECONDS * 1_000_000_000;
 
             while (!feof($input)) {
-                if (hrtime(true) > $deadline) {
+                if ($monotonicClock() > $deadline) {
                     throw new RuntimeException('The PHP runtime download exceeded its total time limit.');
                 }
 
                 $chunk = @fread($input, 65_536);
-                if (hrtime(true) > $deadline) {
+                if ($monotonicClock() > $deadline) {
                     throw new RuntimeException('The PHP runtime download exceeded its total time limit.');
                 }
                 if ($chunk === false) {
@@ -213,7 +236,13 @@ final class RuntimeArtifactDownloader
             }
             if (file_exists($destination) || is_link($destination)) {
                 self::verifyFile($destination, $expectedSha256, $maxBytes);
+                if ($monotonicClock() > $deadline) {
+                    throw new RuntimeException('The PHP runtime download exceeded its total time limit.');
+                }
                 return;
+            }
+            if ($monotonicClock() > $deadline) {
+                throw new RuntimeException('The PHP runtime download exceeded its total time limit.');
             }
             if (!@rename($temporary, $destination)) {
                 throw new RuntimeException('Unable to atomically install the verified PHP runtime.');

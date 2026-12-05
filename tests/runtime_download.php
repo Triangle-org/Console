@@ -44,6 +44,34 @@ final class RuntimeDownloadRaceStream
     }
 }
 
+final class RuntimeDownloadLateStream
+{
+    public $context;
+
+    public static string $payload = '';
+    public static int $now = 0;
+
+    private int $offset = 0;
+
+    public function stream_open($path, $mode, $options, &$openedPath): bool
+    {
+        return true;
+    }
+
+    public function stream_read(int $count): string|false
+    {
+        self::$now = 181_000_000_000;
+        $chunk = substr(self::$payload, $this->offset, $count);
+        $this->offset += strlen($chunk);
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->offset >= strlen(self::$payload);
+    }
+}
+
 $assert = static function (bool $condition, string $message): void {
     if (!$condition) {
         throw new RuntimeException($message);
@@ -114,6 +142,33 @@ try {
     fclose($raceStream);
     $assert(file_get_contents($racedPath) === $payload, 'A parallel verified install must be accepted.');
     $assert(glob($directory . '/.runtime-*') === [], 'A verified concurrent install must remove its temporary file.');
+
+    if (!in_array('triangle-runtime-late', stream_get_wrappers(), true)) {
+        stream_wrapper_register('triangle-runtime-late', RuntimeDownloadLateStream::class);
+    }
+    $latePath = $directory . '/late.bin';
+    RuntimeDownloadLateStream::$payload = $payload;
+    RuntimeDownloadLateStream::$now = 0;
+    $lateStream = fopen('triangle-runtime-late://runtime', 'rb');
+    if (!is_resource($lateStream)) {
+        throw new RuntimeException('Unable to open the runtime deadline test stream.');
+    }
+    $installWithClock = new ReflectionMethod(Downloader::class, 'installResponseWithClock');
+    $expectFailure(
+        static fn() => $installWithClock->invoke(
+            null,
+            $lateStream,
+            ['HTTP/1.1 200 OK', 'Content-Length: ' . strlen($payload)],
+            $latePath,
+            $digest,
+            Downloader::MAX_DOWNLOAD_BYTES,
+            static fn(): int => RuntimeDownloadLateStream::$now
+        ),
+        'A response that finishes after the total deadline must be rejected.'
+    );
+    fclose($lateStream);
+    $assert(!file_exists($latePath), 'A response past the total deadline must not be installed.');
+    $assert(glob($directory . '/.runtime-*') === [], 'A late response must remove its temporary file.');
 
     $wrongDigestPath = $directory . '/wrong-digest.bin';
     $wrongDigestStream = fopen('php://temp', 'w+b');
