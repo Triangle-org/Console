@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Verify PHP micro runtime downloads against an independently trusted SHA-256, require HTTPS host validation, cap response size, reject redirects, and extract only the expected ZIP member.
+
+### Changed
+- `build:bin` now fails before building a PHAR when no trusted runtime digest is configured.
+
 ---
 
 ## [2.0.0] - 2026-11-21

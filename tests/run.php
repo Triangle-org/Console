@@ -52,6 +52,7 @@ namespace {
     use Triangle\Console;
     use Triangle\Engine\Config;
     use Triangle\Engine\Path;
+    use Triangle\Console\Commands\BuildBinCommand;
     use Triangle\Console\Tests\FrameworkCommand;
     use Triangle\Console\Tests\IlluminateSmokeCommand;
 
@@ -96,6 +97,36 @@ namespace {
         $laravelStatus = $laravelConsole->run(new ArrayInput(['command' => 'triangle:illuminate']), $laravelOutput);
         if ($laravelStatus !== SymfonyCommand::SUCCESS || !str_contains($laravelOutput->fetch(), 'illuminate-command-ok')) {
             throw new RuntimeException('Illuminate command did not run through Triangle Console.');
+        }
+
+        $originalDigest = getenv('TRIANGLE_CONSOLE_PHP_MICRO_SHA256');
+        putenv('TRIANGLE_CONSOLE_PHP_MICRO_SHA256');
+        file_put_contents($directory . '/bootstrap.php', '<?php');
+        $outputDirectory = $directory . '/bin-output';
+        $buildCommand = new BuildBinCommand([
+            'build' => [
+                'input_dir' => $directory,
+                'output_dir' => $outputDirectory,
+                'phar_stub' => 'bootstrap.php',
+                'php_micro_sha256' => [],
+            ],
+        ]);
+        try {
+            $buildCommand->run(new ArrayInput([]), new BufferedOutput());
+            throw new RuntimeException('BIN packaging must reject a missing trusted runtime digest.');
+        } catch (InvalidArgumentException $exception) {
+            if (!str_contains($exception->getMessage(), 'trusted SHA-256')) {
+                throw $exception;
+            }
+        } finally {
+            if ($originalDigest !== false) {
+                putenv('TRIANGLE_CONSOLE_PHP_MICRO_SHA256=' . $originalDigest);
+            } else {
+                putenv('TRIANGLE_CONSOLE_PHP_MICRO_SHA256');
+            }
+        }
+        if (is_dir($outputDirectory)) {
+            throw new RuntimeException('BIN packaging must validate the digest before creating output files.');
         }
 
         echo "ENGINE9_CONSOLE_COMMANDS=ok\n";

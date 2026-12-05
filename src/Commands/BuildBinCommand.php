@@ -47,7 +47,6 @@ class BuildBinCommand extends BuildPharCommand
     protected ?string $bin_file = null;
 
     protected string $php_ini_file = '';
-    protected string $php_cli_cdn = 'static.zorin.space';
 
     /**
      * @return void
@@ -73,100 +72,53 @@ class BuildBinCommand extends BuildPharCommand
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        // Упаковка
-        parent::execute($input, $output);
-
-        $version = $input->getArgument('version') ?? $this->php_version;
-        $version = (float)max($version, 8.0);
-
+        $version = self::normalizePhpVersion($input->getArgument('version') ?? $this->php_version);
         $supportZip = class_exists(ZipArchive::class);
-        $microZipFileName = $supportZip ? "php-$version-micro.zip" : "php-$version-micro";
-
-        $zipFile = rtrim($this->output_dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $microZipFileName;
-        $sfxFile = rtrim($this->output_dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . "php-$version-micro";
-
-        // Загрузка micro.sfx.zip
-        if (!is_file($sfxFile) && !is_file($zipFile)) {
-            $output->writeln("\r\nЗагрузка PHP v$version ...");
-
-            $context = stream_context_create([
-                'ssl' => [
-                    'verify_peer' => false,
-                    'verify_peer_name' => false,
-                ]
-            ]);
-
-            $client = @stream_socket_client("ssl://$this->php_cli_cdn:443", $errno, $errstr, 30, STREAM_CLIENT_CONNECT, $context);
-            unset($context);
-            if (!$client) {
-                $output->writeln("Ошибка подключения: $errstr ($errno)");
-                return self::FAILURE;
-            }
-
-            fwrite($client, "GET /php/$microZipFileName HTTP/1.1\r\nAccept: text/html\r\nHost: $this->php_cli_cdn\r\nUser-Agent: localzet/Console\r\n\r\n");
-            $bodyLength = 0;
-            $file = fopen($zipFile, 'w');
-            $lastPercent = 0;
-            while (!feof($client)) {
-                $buffer = fread($client, 65535);
-                if ($buffer === false) {
-                    $output->writeln("Ошибка чтения данных: $php_errormsg");
-                    return self::FAILURE;
-                }
-
-                if ($bodyLength) {
-                    fwrite($file, $buffer);
-                } else if ($pos = strpos($buffer, "\r\n\r\n")) {
-                    if (!preg_match('/Content-Length: (\d+)\r\n/', $buffer, $match)) {
-                        $output->writeln("Ошибка загрузки php-$version-micro.zip");
-                        return self::FAILURE;
-                    }
-
-                    $firstLine = substr($buffer, 9, strpos($buffer, "\r\n") - 9);
-                    if (!str_contains($buffer, '200 ')) {
-                        $output->writeln("Ошибка загрузки php-$version-micro.zip, $firstLine");
-                        return self::FAILURE;
-                    }
-
-                    $bodyLength = (int)$match[1];
-                    fwrite($file, substr($buffer, $pos + 4));
-                }
-
-                $receiveLength = ftell($file);
-                $percent = ceil($receiveLength * 100 / $bodyLength);
-                if ($percent != $lastPercent) {
-                    echo '[' . str_pad('', (int)$percent, '=') . '>' . str_pad('', 100 - (int)$percent) . "$percent%]";
-                    echo $percent < 100 ? "\r" : "\n";
-                }
-
-                $lastPercent = $percent;
-                if ($bodyLength && $receiveLength >= $bodyLength) {
-                    break;
-                }
-            }
-            fclose($file);
-            fclose($client);
-            unset($client, $lastPercent, $bodyLength);
-        } else {
-            $output->writeln("\r\nПодключение PHP v$version ...");
+        $artifactName = "php-$version-micro" . ($supportZip ? '.zip' : '');
+        $digestMap = $this->config('build.php_micro_sha256', []);
+        $configuredDigest = getenv('TRIANGLE_CONSOLE_PHP_MICRO_SHA256');
+        if (!is_string($configuredDigest) || $configuredDigest === '') {
+            $configuredDigest = is_array($digestMap) ? ($digestMap[$artifactName] ?? null) : null;
         }
-        unset($version, $microZipFileName);
+        $expectedSha256 = RuntimeArtifactDownloader::normalizeDigest(
+            is_string($configuredDigest) ? $configuredDigest : null
+        );
 
-        // Распаковка
-        if (!is_file($sfxFile) && $supportZip) {
-            $zip = new ZipArchive;
-            $res = $zip->open($zipFile);
-            if ($res === true) {
-                $zip->extractTo($this->output_dir);
-                $zip->close();
-                unlink($zipFile);
-                unset($zip);
-            } else {
-                $output->writeln("Не удалось открыть архив: $res");
-                return self::FAILURE;
-            }
+        if (!$this->input_dir || !is_dir($this->input_dir)) {
+            throw new \RuntimeException('Для сборки нужен существующий каталог входных данных.');
         }
-        unset($supportZip, $zipFile);
+        if (!$this->output_dir) {
+            throw new \RuntimeException('Для сборки нужен каталог выходных данных.');
+        }
+        if ($this->phar_stub && !is_file($this->input_dir . DIRECTORY_SEPARATOR . $this->phar_stub)) {
+            throw new \RuntimeException('Файл инициализации (build.phar_stub) не существует.');
+        }
+        $this->checkEnv();
+
+        if (!is_dir($this->output_dir) && !@mkdir($this->output_dir, 0777, true) && !is_dir($this->output_dir)) {
+            throw new \RuntimeException('Не удалось создать каталог выходных файлов.');
+        }
+
+        $outputDirectory = rtrim($this->output_dir, DIRECTORY_SEPARATOR);
+        $artifactPath = $outputDirectory . DIRECTORY_SEPARATOR . $artifactName;
+        $sfxFile = $outputDirectory . DIRECTORY_SEPARATOR . "php-$version-micro";
+        $url = "https://static.zorin.space/php/$artifactName";
+
+        $output->writeln("\r\nПроверка PHP micro runtime v$version ...");
+        RuntimeArtifactDownloader::ensureFile($url, $artifactPath, $expectedSha256);
+        if ($supportZip) {
+            RuntimeArtifactDownloader::extractSingleArchiveMember(
+                $artifactPath,
+                $sfxFile,
+                "php-$version-micro",
+                $expectedSha256
+            );
+        }
+
+        $buildStatus = parent::execute($input, $output);
+        if ($buildStatus !== self::SUCCESS) {
+            return $buildStatus;
+        }
 
         $output->writeln('Сборка BIN ...');
 
@@ -217,5 +169,21 @@ class BuildBinCommand extends BuildPharCommand
         $output->writeln("\r\nСборка прошла успешно!\r\nФайл $this->bin_filename сохранён как $this->bin_file\r\n");
 
         return self::SUCCESS;
+    }
+
+    private static function normalizePhpVersion(mixed $version): string
+    {
+        $version = trim((string)$version);
+        if (!preg_match('/\A([0-9]+)\.([0-9]+)(?:\.[0-9]+)?\z/', $version, $matches)) {
+            throw new \InvalidArgumentException('Версия PHP должна иметь формат major.minor, например 8.4.');
+        }
+
+        $major = (int)$matches[1];
+        $minor = (int)$matches[2];
+        if ($major < 8 || $minor > 99) {
+            throw new \InvalidArgumentException('Для сборки BIN требуется PHP 8.0 или новее.');
+        }
+
+        return "$major.$minor";
     }
 }
